@@ -99,7 +99,10 @@ public:
 	FVector ConvertDirectionToLinked(const FVector& WorldDirection) const;
 	FRotator ConvertRotationToLinked(const FRotator& WorldRotation) const;
 
-	/** Size of the portal opening in cm (width, height). */
+	/**
+	 * Size of the portal opening in cm (width, height). The actor itself always stays at unit scale: scaling a placed
+	 * portal resizes this instead, so the surface, trigger, frame and traversal checks all use the same opening.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Portal")
 	FVector2D PortalSize = FVector2D(120.f, 200.f);
 
@@ -172,14 +175,21 @@ private:
 		bool bPhysics = false;
 		/** Has been in front of the plane while tracked, so it is entering rather than pressing on the back of a thin wall. */
 		bool bEnteredFromFront = false;
+		/** Travel point at the last check, to catch a fast object that crossed the opening and left the trigger in one step. */
+		FVector LastPoint = FVector::ZeroVector;
 	};
 
 	/** Syncs material, capture and hidden components with the current link. */
 	void UpdateLinkState();
+	/** Folds any actor scale into PortalSize and resets the scale to one. */
+	void ApplyActorScaleToSize();
 	void UpdateSurfaceSize();
 	void FindSurfacesBehind();
 	void UpdateRenderTarget(const FIntPoint& Size);
-	/** Matches the capture to the player's view (pose mirrored through the portals, identical projection). */
+	/**
+	 * Matches the capture to the player's view (pose mirrored through the portals, identical projection).
+	 * Portal rendering is single-player only: there is one capture per portal, made from the first local player's view.
+	 */
 	void UpdateCapture();
 	void CheckTravellers();
 	/**
@@ -198,6 +208,8 @@ private:
 	/** Keeps a capsule at the linked portal for each character crossing this one (see FPortalPawnProxy). */
 	void UpdatePawnProxies();
 	void DestroyClone(const FPortalClone& Clone);
+	/** Adds the velocity a solid clone gained from contacts since the last sync to its original. */
+	void ApplyCloneFeedback(FPortalClone& Clone);
 	UStaticMeshComponent* CreateCloneMesh(UStaticMeshComponent* Source, const FTransform& WorldTransform, bool bPhysics);
 	bool IsCrossingPlane(const AActor* Actor) const;
 	void TeleportActor(AActor* Actor);
@@ -205,7 +217,12 @@ private:
 
 	/** Starts and stops tracking pawns and physics props near the opening. */
 	void UpdateTravellers();
-	FTraveller& AddTraveller(AActor* Actor);
+	/** bArriving: it came out of this portal, so it counts as entering from the front wherever it is. */
+	FTraveller& AddTraveller(AActor* Actor, bool bArriving = false);
+	/** Marks the traveller as entering from the front; a pawn only starts ignoring the wall from then on. */
+	void MarkEnteredFromFront(FTraveller& Traveller);
+	/** Whether the traveller's travel point went from the front, through the opening, to Point since the last check. */
+	bool CrossedOpeningSinceLastCheck(const FTraveller& Traveller, const FVector& Point) const;
 	/** Called on the destination portal when an actor comes out of it, so it isn't pushed back out of the wall it emerges from. */
 	void AddArrivingTraveller(AActor* Actor);
 	/** Sends the surfaces and entering physics travellers to the physics thread for the next step. */
@@ -217,6 +234,8 @@ private:
 	/** Places the frame boxes around the current opening. */
 	void UpdateFrameSize();
 	void SetFrameActive(bool bActive);
+	/** Lets every pawn not using this opening sweep through the active frame; travellers using it are still blocked. */
+	void UpdateFramePawnIgnores();
 
 	/** Point used to decide which side of the portal an actor is on (camera for the local player). */
 	FVector GetTravelPoint(const AActor* Actor) const;
@@ -242,6 +261,12 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UBoxComponent>> FrameBoxes;
 	bool bFrameActive = false;
+
+	/** Pawns that currently have the frame boxes in their move-ignore list. */
+	TArray<TWeakObjectPtr<APawn>> FrameIgnoringPawns;
+
+	/** The last input written to the contact modifier had something in it (an empty one must follow to clear it). */
+	bool bContactInputSent = false;
 
 	UPROPERTY(Transient)
 	TArray<FPortalPawnProxy> PawnProxies;

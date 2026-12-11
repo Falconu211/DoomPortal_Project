@@ -11,6 +11,8 @@
 #include "Engine/OverlapResult.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/TextureRenderTarget2D.h"
+#include "EngineUtils.h"
+#include "Engine/GameInstance.h"
 #include "SceneView.h"
 #include "UnrealClient.h"
 #include "GameFramework/Character.h"
@@ -79,7 +81,13 @@ public:
 	virtual void OnContactModification_Internal(Chaos::FCollisionContactModifier& Modifier) override
 	{
 		const FPortalContactInput* Input = GetConsumerInput_Internal();
-		if (!Input || Input->TravellerProxies.IsEmpty() || Input->SurfaceProxies.IsEmpty())
+		if (!Input)
+		{
+			return;
+		}
+		// The frame can be active with no physics traveller (only a pawn crossing); its pairs still need filtering then.
+		const bool bHasSurfacePairs = !Input->TravellerProxies.IsEmpty() && !Input->SurfaceProxies.IsEmpty();
+		if (Input->FrameProxies.IsEmpty() && !bHasSurfacePairs)
 		{
 			return;
 		}
@@ -102,6 +110,10 @@ public:
 				continue;
 			}
 
+			if (!bHasSurfacePairs)
+			{
+				continue;
+			}
 			const bool bTravellerAgainstSurface =
 				(Input->TravellerProxies.Contains(Proxy0) && Input->SurfaceProxies.Contains(Proxy1)) ||
 				(Input->TravellerProxies.Contains(Proxy1) && Input->SurfaceProxies.Contains(Proxy0));
@@ -175,6 +187,7 @@ void APortal::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
 
+	ApplyActorScaleToSize();
 	UpdateSurfaceSize();
 	if (PortalMaterial)
 	{
@@ -193,6 +206,11 @@ void APortal::BeginPlay()
 	}
 	SetPortalColor(PortalColor);
 
+	// OnConstruction only runs again when the actor is edited (or spawned); a portal saved with a scale, or copied
+	// into a play world as it is, must still not play scaled.
+	ApplyActorScaleToSize();
+	UpdateSurfaceSize();
+
 	FindSurfacesBehind();
 	CreateFrame();
 	RegisterContactModifier();
@@ -208,6 +226,8 @@ void APortal::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		SetSurfaceCollisionIgnored(Traveller.Actor.Get(), false);
 	}
 	Travellers.Reset();
+	SetFrameActive(false);
+	UpdateFramePawnIgnores();
 	DestroyClones();
 	UnregisterContactModifier();
 
@@ -279,6 +299,18 @@ void APortal::UpdateLinkState()
 	// Clones sit at the linked portal, so they are stale once the link changes; UpdateClones makes new ones.
 	DestroyClones();
 
+	if (!bLinked)
+	{
+		// An unlinked portal no longer ticks its travellers, so release them now: otherwise a pawn keeps walking through
+		// the wall and the frame stays solid. This also clears the frame and the contact modifier's input.
+		for (const FTraveller& Traveller : Travellers)
+		{
+			SetSurfaceCollisionIgnored(Traveller.Actor.Get(), false);
+		}
+		Travellers.Reset();
+		PushContactModifierInput();
+	}
+
 	PortalCapture->bCaptureEveryFrame = bLinked;
 	PortalCapture->ClearHiddenComponents();
 	if (bLinked)
@@ -304,7 +336,10 @@ void APortal::MovePortal(const FTransform& NewTransform)
 	// Overlaps that began during the move were tracked before the new surfaces were known.
 	for (const FTraveller& Traveller : Travellers)
 	{
-		SetSurfaceCollisionIgnored(Traveller.Actor.Get(), true);
+		if (!Traveller.bPhysics && Traveller.bEnteredFromFront)
+		{
+			SetSurfaceCollisionIgnored(Traveller.Actor.Get(), true);
+		}
 	}
 	PushContactModifierInput();
 }
@@ -352,6 +387,21 @@ FRotator APortal::ConvertRotationToLinked(const FRotator& WorldRotation) const
 	static const FQuat TurnAround(FVector::UpVector, UE_PI);
 	const FQuat Local = GetActorQuat().Inverse() * WorldRotation.Quaternion();
 	return (LinkedPortal->GetActorQuat() * TurnAround * Local).Rotator();
+}
+
+void APortal::ApplyActorScaleToSize()
+{
+	// The opening is sized by PortalSize alone. A scaled actor would scale the surface but not the traversal checks,
+	// so a prop could hit the wall inside the visible opening; fold the scale into PortalSize instead.
+	const FVector Scale = GetActorScale3D();
+	if (Scale.Equals(FVector::OneVector))
+	{
+		return;
+	}
+	// Actor Y is the opening's width, Z its height; X (depth) has no meaning for a flat portal.
+	PortalSize.X = FMath::Max(PortalSize.X * FMath::Abs(Scale.Y), 1.f);
+	PortalSize.Y = FMath::Max(PortalSize.Y * FMath::Abs(Scale.Z), 1.f);
+	SetActorScale3D(FVector::OneVector);
 }
 
 void APortal::UpdateSurfaceSize()
@@ -445,6 +495,55 @@ void APortal::SetFrameActive(bool bActive)
 	}
 }
 
+void APortal::UpdateFramePawnIgnores()
+{
+	// The contact modifier keeps the frame away from physics bodies that aren't passing through, but character movement
+	// sweeps are queries it never sees. Every other pawn therefore gets the frame in its move-ignore list, so it can't hit
+	// an invisible box standing behind a thin wall; only pawns using this opening stay boxed in by it.
+	TArray<TWeakObjectPtr<APawn>> Ignoring;
+	if (bFrameActive && GetWorld())
+	{
+		for (APawn* Pawn : TActorRange<APawn>(GetWorld()))
+		{
+			const bool bUsingOpening = Travellers.ContainsByPredicate([Pawn](const FTraveller& T)
+			{
+				return !T.bPhysics && T.bEnteredFromFront && T.Actor.Get() == Pawn;
+			});
+			if (!bUsingOpening)
+			{
+				Ignoring.Add(Pawn);
+			}
+		}
+	}
+
+	auto SetIgnored = [this](APawn* Pawn, bool bIgnore)
+	{
+		if (UPrimitiveComponent* RootPrimitive = Pawn ? Cast<UPrimitiveComponent>(Pawn->GetRootComponent()) : nullptr)
+		{
+			for (UBoxComponent* Box : FrameBoxes)
+			{
+				if (Box)
+				{
+					RootPrimitive->IgnoreComponentWhenMoving(Box, bIgnore);
+				}
+			}
+		}
+	};
+
+	for (const TWeakObjectPtr<APawn>& Pawn : FrameIgnoringPawns)
+	{
+		if (!Ignoring.Contains(Pawn))
+		{
+			SetIgnored(Pawn.Get(), false);
+		}
+	}
+	for (const TWeakObjectPtr<APawn>& Pawn : Ignoring)
+	{
+		SetIgnored(Pawn.Get(), true);
+	}
+	FrameIgnoringPawns = MoveTemp(Ignoring);
+}
+
 void APortal::FindSurfacesBehind()
 {
 	SurfaceComponents.Reset();
@@ -528,6 +627,19 @@ void APortal::UpdateRenderTarget(const FIntPoint& Size)
 
 void APortal::UpdateCapture()
 {
+	// One capture and one render target per portal, matched to a single view: portal rendering supports one local
+	// player. With split-screen every view would sample the first player's image, so say so instead of failing silently.
+	const UGameInstance* GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+	if (GameInstance && GameInstance->GetNumLocalPlayers() > 1)
+	{
+		static bool bWarned = false;
+		if (!bWarned)
+		{
+			bWarned = true;
+			UE_LOG(LogDoomPortal, Warning, TEXT("Portals render for the first local player only; other split-screen views show the same image."));
+		}
+	}
+
 	const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
 	const APlayerCameraManager* CameraManager = PC ? PC->PlayerCameraManager.Get() : nullptr;
 	const ULocalPlayer* LocalPlayer = PC ? PC->GetLocalPlayer() : nullptr;
@@ -583,16 +695,18 @@ void APortal::CheckTravellers()
 			continue;
 		}
 
-		const float Side = GetSide(GetTravelPoint(Actor));
+		const FVector Point = GetTravelPoint(Actor);
+		const float Side = GetSide(Point);
 		if (Side > 0.f)
 		{
-			Traveller.bEnteredFromFront = true;
+			MarkEnteredFromFront(Traveller);
 		}
 		if (Traveller.LastSide > 0.f && Side <= 0.f)
 		{
 			ToTeleport.Add(Actor);
 		}
 		Traveller.LastSide = Side;
+		Traveller.LastPoint = Point;
 	}
 
 	// Teleporting fires overlap events that edit Travellers on both portals, so do it outside the loop.
@@ -648,6 +762,18 @@ void APortal::TeleportActor(AActor* Actor)
 	{
 		UPrimitiveComponent* RootPrimitive = Cast<UPrimitiveComponent>(Actor->GetRootComponent());
 		const bool bSimulating = RootPrimitive && RootPrimitive->IsSimulatingPhysics();
+		if (bSimulating)
+		{
+			// The clone is destroyed once the original leaves; hand over a push it got since the last sync first,
+			// or the prop would come out without it.
+			for (FPortalClone& Clone : Clones)
+			{
+				if (Clone.bPhysics && Clone.Source.Get() == RootPrimitive)
+				{
+					ApplyCloneFeedback(Clone);
+				}
+			}
+		}
 		const FVector NewLinearVelocity = bSimulating ? ConvertDirectionToLinked(RootPrimitive->GetPhysicsLinearVelocity()) : FVector::ZeroVector;
 		const FVector NewAngularVelocity = bSimulating ? ConvertDirectionToLinked(RootPrimitive->GetPhysicsAngularVelocityInDegrees()) : FVector::ZeroVector;
 
@@ -744,17 +870,7 @@ void APortal::UpdateClones()
 
 			if (Clone->bPhysics)
 			{
-				// Hand what happened to the clone on the far side back to the original, as if both were one body.
-				// Only the push, not the spin: the clone touches no floor, so a shove near its top would turn into a
-				// rotation that nothing on its side resists, and the original would be tipped over a frame later.
-				if (Clone->bHasBaseline && Mesh->IsSimulatingPhysics() && Mesh->RigidBodyIsAwake())
-				{
-					const FVector LinearChange = Mesh->GetPhysicsLinearVelocity() - Clone->LastLinearVelocity;
-					if (!LinearChange.IsNearlyZero(0.5f))
-					{
-						Source->SetPhysicsLinearVelocity(LinkedPortal->ConvertDirectionToLinked(LinearChange), /*bAddToCurrent*/ true);
-					}
-				}
+				ApplyCloneFeedback(*Clone);
 
 				// Keep both halves awake while the object is partway through. Waking lags the game thread by a physics
 				// step, so a clone allowed to sleep would report zero velocity just after a push and cancel it.
@@ -923,6 +1039,30 @@ void APortal::UpdatePawnProxies()
 	}
 }
 
+void APortal::ApplyCloneFeedback(FPortalClone& Clone)
+{
+	UStaticMeshComponent* Source = Clone.Source.Get();
+	UStaticMeshComponent* Mesh = Clone.Mesh;
+	if (!Clone.bPhysics || !Clone.bHasBaseline || !Source || !Mesh || !LinkedPortal)
+	{
+		return;
+	}
+	// Consumed once: the next sync sets a new baseline.
+	Clone.bHasBaseline = false;
+
+	// Hand what happened to the clone on the far side back to the original, as if both were one body.
+	// Only the push, not the spin: the clone touches no floor, so a shove near its top would turn into a
+	// rotation that nothing on its side resists, and the original would be tipped over a frame later.
+	if (Mesh->IsSimulatingPhysics() && Mesh->RigidBodyIsAwake())
+	{
+		const FVector LinearChange = Mesh->GetPhysicsLinearVelocity() - Clone.LastLinearVelocity;
+		if (!LinearChange.IsNearlyZero(0.5f))
+		{
+			Source->SetPhysicsLinearVelocity(LinkedPortal->ConvertDirectionToLinked(LinearChange), /*bAddToCurrent*/ true);
+		}
+	}
+}
+
 void APortal::DestroyClone(const FPortalClone& Clone)
 {
 	// The joint first, so it never refers to a body that is already gone.
@@ -1043,7 +1183,9 @@ void APortal::UpdateTravellers()
 	for (int32 Index = Travellers.Num() - 1; Index >= 0; --Index)
 	{
 		AActor* Actor = Travellers[Index].Actor.Get();
-		if (!Found.Contains(Actor))
+		// A fast object can cross the opening and leave the trigger behind it within one step. Keep it so CheckTravellers
+		// sees the crossing and teleports it; one that left the trigger any other way is dropped as usual.
+		if (!Found.Contains(Actor) && !(Actor && CrossedOpeningSinceLastCheck(Travellers[Index], GetTravelPoint(Actor))))
 		{
 			SetSurfaceCollisionIgnored(Actor, false);
 			Travellers.RemoveAtSwap(Index);
@@ -1061,39 +1203,66 @@ void APortal::UpdateTravellers()
 	}
 }
 
-APortal::FTraveller& APortal::AddTraveller(AActor* Actor)
+APortal::FTraveller& APortal::AddTraveller(AActor* Actor, bool bArriving)
 {
 	FTraveller& Traveller = Travellers.AddDefaulted_GetRef();
 	Traveller.Actor = Actor;
 	Traveller.bPhysics = !Actor->IsA<APawn>();
+	Traveller.LastPoint = GetTravelPoint(Actor);
+	// A pawn found behind the portal (approaching a thin wall from the back) must still hit the wall.
+	if (bArriving || GetSide(Traveller.LastPoint) > 0.f)
+	{
+		MarkEnteredFromFront(Traveller);
+	}
+	return Traveller;
+}
+
+void APortal::MarkEnteredFromFront(FTraveller& Traveller)
+{
+	if (Traveller.bEnteredFromFront)
+	{
+		return;
+	}
+	Traveller.bEnteredFromFront = true;
 	// Pawns sweep, so they skip the surfaces via the move-ignore list; physics props via contact modification.
 	if (!Traveller.bPhysics)
 	{
-		SetSurfaceCollisionIgnored(Actor, true);
+		SetSurfaceCollisionIgnored(Traveller.Actor.Get(), true);
 	}
-	return Traveller;
+}
+
+bool APortal::CrossedOpeningSinceLastCheck(const FTraveller& Traveller, const FVector& Point) const
+{
+	if (Traveller.LastSide <= 0.f)
+	{
+		return false;
+	}
+	const FTransform PortalTransform(GetActorQuat(), GetActorLocation());
+	const FVector From = PortalTransform.InverseTransformPositionNoScale(Traveller.LastPoint);
+	const FVector To = PortalTransform.InverseTransformPositionNoScale(Point);
+	if (From.X <= 0.f || To.X > 0.f)
+	{
+		return false;
+	}
+	// Where the segment between the two samples meets the portal plane.
+	const FVector Hit = FMath::Lerp(From, To, From.X / (From.X - To.X));
+	return FMath::Abs(Hit.Y) <= PortalSize.X * 0.5f && FMath::Abs(Hit.Z) <= PortalSize.Y * 0.5f;
 }
 
 void APortal::AddArrivingTraveller(AActor* Actor)
 {
 	FTraveller* Existing = Travellers.FindByPredicate([Actor](const FTraveller& T) { return T.Actor.Get() == Actor; });
-	FTraveller& Traveller = Existing ? *Existing : AddTraveller(Actor);
+	FTraveller& Traveller = Existing ? *Existing : AddTraveller(Actor, /*bArriving*/ true);
 	Traveller.LastSide = 0.f;
-	Traveller.bEnteredFromFront = true;
+	MarkEnteredFromFront(Traveller);
 	PushContactModifierInput();
 }
 
 void APortal::PushContactModifierInput()
 {
-	if (!ContactModifier || !LinkedPortal)
-	{
-		SetFrameActive(false);
-		return;
-	}
-
 	TArray<const IPhysicsProxyBase*, TInlineAllocator<4>> TravellerProxies;
 	bool bPawnCrossing = false;
-	if (!SurfaceComponents.IsEmpty())
+	if (ContactModifier && LinkedPortal && !SurfaceComponents.IsEmpty())
 	{
 		for (const FTraveller& Traveller : Travellers)
 		{
@@ -1115,24 +1284,41 @@ void APortal::PushContactModifierInput()
 
 	// The frame is only solid while something is passing through, so it is never an invisible wall the rest of the time.
 	SetFrameActive(bPawnCrossing || !TravellerProxies.IsEmpty());
+	UpdateFramePawnIgnores();
 
-	// With nothing to let through, send nothing: a step without input modifies no contacts.
-	if (TravellerProxies.IsEmpty())
+	if (!ContactModifier)
 	{
 		return;
 	}
 
-	// The producer input is reused until physics consumes it, so this can be rewritten several times a frame.
+	// With nothing to let through and nothing written before, send nothing: a step without input modifies no contacts.
+	// Otherwise write, even an empty input: the producer input is reused until physics consumes it, so an earlier write
+	// this frame (MovePortal, an unlink) would still reach the next step.
+	const bool bHasWork = bFrameActive || !TravellerProxies.IsEmpty();
+	if (!bHasWork && !bContactInputSent)
+	{
+		return;
+	}
 	FPortalContactInput* Input = ContactModifier->GetProducerInputData_External();
 	Input->Reset();
-	Input->TravellerProxies = MoveTemp(TravellerProxies);
-	for (const UPrimitiveComponent* Surface : SurfaceComponents)
+	bContactInputSent = bHasWork;
+	if (!bHasWork)
 	{
-		if (const IPhysicsProxyBase* Proxy = GetBodyProxy(Surface))
+		return;
+	}
+
+	if (!TravellerProxies.IsEmpty())
+	{
+		Input->TravellerProxies = MoveTemp(TravellerProxies);
+		for (const UPrimitiveComponent* Surface : SurfaceComponents)
 		{
-			Input->SurfaceProxies.Add(Proxy);
+			if (const IPhysicsProxyBase* Proxy = GetBodyProxy(Surface))
+			{
+				Input->SurfaceProxies.Add(Proxy);
+			}
 		}
 	}
+	// Whenever the frame is solid, even for a pawn alone, so it never blocks props that aren't passing through.
 	for (const UBoxComponent* Box : FrameBoxes)
 	{
 		if (const IPhysicsProxyBase* Proxy = GetBodyProxy(Box))
