@@ -10,7 +10,9 @@ public class DoomPortal_Project : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Engine",
-			"InputCore"
+			"InputCore",
+			"PhysicsCore",
+			"Chaos"
 		});
 
 		PublicIncludePaths.AddRange(new string[] {
