@@ -1,6 +1,6 @@
 # 設計書: portal-gun
 
-- 状態: 承認済み
+- 状態: 実装中
 - 対象企画: [docs/plans/portal-gun.md](../plans/portal-gun.md)(P-01〜P-07 すべて)
 
 ## 前提・既存構造
@@ -143,8 +143,17 @@
   - 自動テスト(下)がすべて通り、モジュールがビルドできる。
 - 確認方法: `UnrealEditor-Cmd` で `Automation RunTests DoomPortal.PortalGun` を実行する。テストは一時ワールド(`UWorld::CreateWorld(EWorldType::Game, …)` を `InitializeNewWorld` で物理シーンつきにして初期化し、`InitializeActorsForPlay` / `BeginPlay` まで進める。この手順でトレースが当たるかは未確認で、Phase 1 の最初に確かめる。だめなら、エディタのテスト用ワールド(`FAutomationEditorCommonUtils::CreateNewMap`)に切り替え、その旨を「判断した点と理由」に書く)に、タグ付きの `AStaticMeshActor`(`/Engine/BasicShapes/Cube`)を並べて検証する。
   - 検証する場合: タグ付きの壁(成功。向きと位置)、タグ無しの壁(`NotPortalable`)、手前にタグ無しの物があり奥にタグ付きの壁(`NotPortalable`)、`Pawn` / 物理シミュレーション中のメッシュ / `Movable` のメッシュ(`NotPortalable`)、カメラが真下を向いたときの向きの代替(床で成功)、床と天井(成功)、壁の縁(`DoesNotFit`)、壁の角を跨ぐ(`DoesNotFit`)、段差(`DoesNotFit`)、もう片方のポータルとの重なり(`OverlapsPortal`)、OBB の判定そのもの(離れている・接する・重なる・垂直に接する)。
-- 状態: 未着手
-- 判断した点と理由: (実装時に記入)
+- 状態: 完了
+- 判断した点と理由:
+  - 一時ワールド(`UWorld::CreateWorld(EWorldType::Game, false)` + `GEngine->CreateNewWorldContext` + `InitializeActorsForPlay`、エンジンの `FActorTestSpawner` と同じ手順)でトレースが当たることを確かめた。設計書が心配していた物理シーンの初期化は不要で、エディタのテスト用ワールドへの切り替えもしていない。`Tick` も要らなかった。
+  - `Evaluate` に `CameraUp` 引数を足した。設計の「真下・真上のときはカメラの上方向」を、`Direction` だけでは決められないため。
+  - `OtherPortal` は `Evaluate` の中で無視リストに加える。使用中のポータルの枠は `ECC_WorldStatic` を Block するので、呼び出し側が忘れると `OverlapsPortal` でなく `DoesNotFit` になるため。
+  - 前面の張り出しの判定は `OverlapAnyTestByObjectType(ECC_WorldStatic)` にした。チャンネルで調べると、`WorldStatic` を Block する Pawn の capsule まで拾うため。
+  - 接するだけの OBB は「重ならない」とする(隙間 0.01cm 以内)。ポータルを隣に並べられるようにするため。
+  - `OtherPortal` は前面の張り出しの判定でも無視する。使用中のポータルの枠は面の裏側に伸びるので、同じ面や垂直な面の前の空間には入らず、ポータル同士の重なりは OBB の判定が受け持つ。
+  - `World` が無いときは `NoHit` を返す。エラーログを出す責任は呼び出し側(Phase 2 の部品)に置く。
+  - `IsSimulatingPhysics` の条件は、`Movable` の条件と別には試せない(物理シミュレーションは `Movable` が前提)。設計どおりに残し、テストは両方を含む形になっている。
+  - テストを書いたあとの `audit` の指摘で、実行しても失敗しないテスト(回転の行列式)を直し、プローブ(平面の距離と法線の傾き)だけが落とすケースを足した。
 - 補足: `Portal/PortalGun/` は `PublicIncludePaths` に無い(`DoomPortal_Project.Build.cs:18-21`)。include は既存の `Portal/` と同じ書き方(モジュールのルートからの相対パス)に合わせる。
 
 ### Phase 2: 部品(UPortalGunComponent)と確認用アクター、テストレベルのタグ
