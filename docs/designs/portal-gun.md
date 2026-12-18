@@ -76,9 +76,9 @@
   - `bBindPrimaryInput` が true のときだけ、`IA_PortalPrimary`(左クリック。同じく `Started`)も束縛し、武器の選択判定を省く(確認用アクターは武器を持たない)。
 
 ### 設置判定: `FPortalPlacement`(P-02・P-04・P-05・P-06。状態を持たない静的関数群。`UWorld` を引数に取り、部品や武器には依存しない)
-`Evaluate(World, Start, Direction, MaxRange, PortalSize, IgnoredActors, OtherPortal, OutTransform) -> EPortalPlacementResult` が、成功か、失敗の理由かを返す(理由は `NoHit`、`NotPortalable`、`Penetrating`、`DoesNotFit`、`OverlapsPortal`。ログと自動テストで使う)。
+`Evaluate(World, Start, Direction, MaxRange, PortalSize, IgnoredActors, OtherPortal, CameraUp, OutTransform) -> EPortalPlacementResult` が、成功か、失敗の理由かを返す(理由は `NoHit`、`NotPortalable`、`Penetrating`、`DoesNotFit`、`OverlapsPortal`。ログと自動テストで使う)。
 
-1. **視線**: `LineTraceSingleByChannel(ECC_Visibility)`。無視するのは、撃つ本人の actor と、ガンの2つのポータルだけ。他は何も無視しない。最初に当たったものより先へは進まない(P-02)。当たらなければ `NoHit`。
+1. **視線**: `LineTraceSingleByChannel(ECC_Visibility)`。無視するのは、撃つ本人の actor と、ガンの2つのポータルと、ガンの武器 actor(`RegisterWeaponActor` で受け取ったもの。武器の見た目が射線を遮らないように、実装中に加えた)だけ。他は何も無視しない。最初に当たったものより先へは進まない(P-02)。当たらなければ `NoHit`。
    - ポータルの面は `NoCollision` なので、トレースは既存ポータルに当たらず、開口の裏の壁に届く。ポータルは「最初に当たったもの」に含めない(ポータルが視線を遮らない既存の作りに従う)。開口のすぐ裏の壁を狙うと、命中点は開口と同じ位置になり、手順4の「もう片方のポータルとの重なり」で `OverlapsPortal` になる。ポータル越しに見える向こう側の壁には、置かない(トレースはポータルの向こうへ曲がらない)。`bStartPenetrating` なら `Penetrating`。
 2. **面の種別**(P-04): 当たった `UPrimitiveComponent` について、次をすべて満たすものだけを通す。満たさなければ `NotPortalable` で終える。先の `Portalable` は探さない。
    - コンポーネントタグ、または actor のタグのどちらかに `Portalable` がある。
@@ -169,8 +169,16 @@
   - `Portalable` の無い面、手前に別の物がある壁、はみ出す位置、もう片方と重なる位置では何も起きない。既存のポータルは動かない。
   - 床と天井にも出せる。
 - 確認方法: Automation で部品の動作テスト(`FirePortal` を直接呼び、スロットごとの数・移動・リンクを確認)、Unreal エディタの PIE。PIE の確認は人が行う部分を、完了報告の「確認していないこと」に書く。
-- 状態: 未着手
-- 判断した点と理由: (実装時に記入)
+- 状態: 完了
+- 判断した点と理由:
+  - `BP_PortalGunTestPawn` の親は `Character` でなく `BP_FirstPersonCharacter` にした。`Lvl_PortalTest` の game mode が `BP_FirstPersonGameMode` で、移動と視点の入力がすでにあるため。部品(`bBindPrimaryInput`=true)と入力アセットの参照は、この BP のコンポーネントに明示で設定した。
+  - `SlotColors[2]` は静的配列で Blueprint に出せないため、`BlueprintReadOnly` を外して `EditAnywhere` だけにした。
+  - `FirePortal` は内部で `PlacePortal(Slot, Start, Direction, CameraUp)` を呼ぶ。入力経由(`FireFromCamera`)はカメラの上方向を渡し、公開の `FirePortal` はオーナーのカメラから上方向を取る。カメラが無いときの上方向はゼロ(設計の「ワールドの +X」へ落ちる)。
+  - 無視リストにガンの武器 actor を加えた(武器の見た目が射線を遮らないように)。
+  - `Lvl_PortalTest` は、`Floor_0` を `Movable` から `Static` に直し、床・天井(`StaticMeshActor_59`)・外壁の8つに `Portalable` を付けた。確認用に `PGTest_WallTagged`(タグ有りの壁)、`PGTest_WallUntagged`(タグ無し)、`PGTest_BlockerUntagged`(手前の柱)、`PGTest_SmallFace`(幅80cm の面)を `PortalGunTest` フォルダに置いた。外壁は厚さが段になっていて高さ 200cm 以下なので、大きな開口(200cm)は壁の上端ぎりぎりになる。大きなパネルは `PGTest_WallTagged`(高さ 400cm)で試す。
+  - 入力アセットの既定値は `ConstructorHelpers` で付ける。アセットを作ったあとにエディタを再起動すれば読み込まれる(worktree のテストでは読み込まれることを確認した)。
+  - 一時ワールドでの部品テストは `World->BeginPlay()` を呼んでから行う。`APortal` の `BeginPlay` が動いていても、スポーン・移動・リンクが通ることを確かめた。
+  - 右クリックの `IMC_PortalGun`(優先度0)は、武器の選択と関係なく有効になる。`IMC_Player`(優先度1)に右クリックの割り当てが無いことは確認済み。他の武器が右クリックを使うようになったら見直す。
 
 ### Phase 3: ポータルガンを切り替えスロットに入れる
 - 対象 P-ID: P-07、P-01
