@@ -1,6 +1,6 @@
 # 設計書: portal-gun
 
-- 状態: 実装中
+- 状態: 実装済み
 - 対象企画: [docs/plans/portal-gun.md](../plans/portal-gun.md)(P-01〜P-07 すべて)
 
 ## 前提・既存構造
