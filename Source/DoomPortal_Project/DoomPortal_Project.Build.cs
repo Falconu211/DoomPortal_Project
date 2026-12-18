@@ -12,7 +12,8 @@ public class DoomPortal_Project : ModuleRules
 			"Engine",
 			"InputCore",
 			"PhysicsCore",
-			"Chaos"
+			"Chaos",
+			"EnhancedInput"
 		});
 
 		PublicIncludePaths.AddRange(new string[] {
