@@ -192,8 +192,16 @@
   - 1 キーの武器(`BP_Weapon_Attack`)を選んでいる間は、右クリックでポータルが出ず、左クリックは従来どおり撃つ。
   - 武器 UI(弾数表示など)でエラーが出ない。
 - 確認方法: Automation(関数の存在)、PIE(キー・ホイール・クリック。人が行う部分を完了報告に書く)、出力ログに `Error` が無いこと。
-- 状態: 未着手
-- 判断した点と理由: (実装時に記入)
+- 状態: 完了
+- 判断した点と理由:
+  - `BP_Weapon_PortalGun` は設計書の置き場所のとおり `/Game/Player/Weapons/` に置いた(Phase 3 の「変更範囲」の `Content/Player/Weapons/` と同じ)。`TryFire` は `GetComponentByClass` で `Shooter` の `PortalGunComponent` を探して `FirePortal(Primary)` を呼び、見つからなければ `false`。`BeginPlay` は `Owner` の部品に `RegisterWeaponActor(self)` を呼び、部品が無ければ画面とログに文字を出す。
+  - `BP_PlayerCharacter` の変更は2点だけ。`SpawnStartingWeapons` の2つ目の `SpawnActor` のクラスを `BP_TestWeapon` から `BP_Weapon_PortalGun` にした(クラスのピンの値の差し替えのみ。Owner のピンは `self` のまま)。`PortalGun` コンポーネントを追加した(既定値で `BP_Portal` と入力アセットを参照する)。
+  - `BP_TestWeapon` の参照元は `BP_PlayerCharacter` だけだった(エディタの参照元検索ツール `get_referencers` の結果。コードでは再確認していない)。差し替えで外れるので、他の場所への影響は無い見込み。`BP_TestWeapon` 自体は消していない。
+  - 武器 UI: `GetMaxAmmo` は `WeaponSettings` が無いとき 0 を返す(Blueprint のグラフを読んだ結果。実行では未確認)ので、設定アセットは足していない。
+  - 自動テスト: `BP_PlayerCharacter` に `GetCurrentWeapon`(Actor を返す)があること(`PlayerBinding`)と、`BP_Weapon_PortalGun` の `BeginPlay` が部品に武器を登録すること、`TryFire` が部品を通してポータルを出し、部品の無い撃ち手では `false` で既存のポータルを動かさないこと(`Weapon`)を確かめる。登録の確認のため `GetRegisteredWeapon()` を足した。
+  - **PIE は未確認。** 2 キー・ホイールでの切り替え、左・右クリック、1 キーの武器で右クリックが効かないこと、武器 UI、出力ログの `Error` の有無は、実行して確かめていない。完了条件の3つは人の確認待ちで、状態「完了」は実装とテストが済んだ意味であり、PIE の確認が済んだ意味ではない。
+  - `BP_PlayerCharacter` に `PortalGun` コンポーネントが付いていることは、自動テストでは確かめていない(エディタ上で追加し、再起動後に既定値が読めることだけを見た)。
+  - `BP_PlayerCharacter.uasset` はメインの作業フォルダでエディタを開いて編集し、保存したファイルをこのブランチにコピーした(エディタが開いているのはメインのフォルダのため)。
 
 ## 未確定事項・リスク
 

@@ -55,6 +55,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Portal Gun")
 	void RegisterWeaponActor(AActor* Weapon);
 
+	/** The weapon actor registered by RegisterWeaponActor, or nullptr if none (or it was destroyed). */
+	UFUNCTION(BlueprintPure, Category = "Portal Gun")
+	AActor* GetRegisteredWeapon() const;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Portal Gun")
 	TSubclassOf<APortal> PortalClass;
 

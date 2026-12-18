@@ -61,7 +61,7 @@ bool UPortalGunComponent::PlacePortal(EPortalGunSlot Slot, const FVector& Start,
 	UWorld* World = GetWorld();
 	if (World == nullptr)
 	{
-		UE_LOG(LogDoomPortal, Error, TEXT("%s: FirePortal has no world."), *GetNameSafe(this));
+		UE_LOG(LogDoomPortal, Error, TEXT("%s: the component has no world, so no portal can be placed."), *GetNameSafe(this));
 		return false;
 	}
 	if (PortalClass == nullptr)
@@ -127,6 +127,11 @@ APortal* UPortalGunComponent::GetPortal(EPortalGunSlot Slot) const
 void UPortalGunComponent::RegisterWeaponActor(AActor* Weapon)
 {
 	WeaponActor = Weapon;
+}
+
+AActor* UPortalGunComponent::GetRegisteredWeapon() const
+{
+	return WeaponActor.Get();
 }
 
 void UPortalGunComponent::BeginPlay()
