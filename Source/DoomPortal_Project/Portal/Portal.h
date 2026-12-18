@@ -165,6 +165,14 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Portal", meta = (ClampMin = "1.0"))
 	float FrameDepth = 150.f;
 
+	/** Acceleration (cm/s^2) applied to a prop entering the portal so it can't rest on the boundary between the two portals. 0 disables it. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Portal", meta = (ClampMin = "0.0"))
+	float PassForceAcceleration = 2500.f;
+
+	/** The assist stops adding force once the prop moves faster than this along the travel direction (cm/s). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Portal", meta = (ClampMin = "0.0"))
+	float PassForceMaxSpeed = 400.f;
+
 private:
 	struct FTraveller
 	{
@@ -175,6 +183,8 @@ private:
 		bool bPhysics = false;
 		/** Has been in front of the plane while tracked, so it is entering rather than pressing on the back of a thin wall. */
 		bool bEnteredFromFront = false;
+		/** Came out of this portal; it is pushed out until clear of the plane instead of into it. */
+		bool bArrived = false;
 		/** Travel point at the last check, to catch a fast object that crossed the opening and left the trigger in one step. */
 		FVector LastPoint = FVector::ZeroVector;
 	};
@@ -192,6 +202,8 @@ private:
 	 */
 	void UpdateCapture();
 	void CheckTravellers();
+	/** AddForce on physics travellers: into the opening while entering, out of it while emerging, so they never stall on the plane. */
+	void ApplyPassForce();
 	/**
 	 * Keeps a clone of each physics traveller that is crossing the plane, placed where it comes out of the linked portal.
 	 * The part of the original behind this portal is hidden by this portal's surface and the part of the clone behind the
