@@ -251,6 +251,7 @@ void APortal::Tick(float DeltaSeconds)
 
 	UpdateTravellers();
 	CheckTravellers();
+	ApplyPassForce();
 	UpdateClones();
 	PushContactModifierInput();
 	UpdateCapture();
@@ -713,6 +714,41 @@ void APortal::CheckTravellers()
 	for (AActor* Actor : ToTeleport)
 	{
 		TeleportActor(Actor);
+	}
+}
+
+void APortal::ApplyPassForce()
+{
+	if (PassForceAcceleration <= 0.f)
+	{
+		return;
+	}
+
+	const FVector Forward = GetActorForwardVector();
+	for (const FTraveller& Traveller : Travellers)
+	{
+		AActor* Actor = Traveller.Actor.Get();
+		UPrimitiveComponent* Root = Actor ? Cast<UPrimitiveComponent>(Actor->GetRootComponent()) : nullptr;
+		if (!Traveller.bPhysics || !Traveller.bEnteredFromFront || !Root || !Root->IsSimulatingPhysics())
+		{
+			continue;
+		}
+
+		// Only while the body straddles the plane, so a prop resting in front of the portal isn't pulled in.
+		// Entering: pull into the portal until the centre crosses (CheckTravellers then teleports it).
+		// Arrived: push out of the plane until the whole body is clear of it.
+		if (!IsCrossingPlane(Actor))
+		{
+			continue;
+		}
+
+		const FVector Direction = Traveller.bArrived ? Forward : -Forward;
+		if (FVector::DotProduct(Root->GetPhysicsLinearVelocity(), Direction) >= PassForceMaxSpeed)
+		{
+			continue;
+		}
+		Root->WakeRigidBody();
+		Root->AddForce(Direction * PassForceAcceleration, NAME_None, /*bAccelChange*/ true);
 	}
 }
 
@@ -1254,6 +1290,7 @@ void APortal::AddArrivingTraveller(AActor* Actor)
 	FTraveller* Existing = Travellers.FindByPredicate([Actor](const FTraveller& T) { return T.Actor.Get() == Actor; });
 	FTraveller& Traveller = Existing ? *Existing : AddTraveller(Actor, /*bArriving*/ true);
 	Traveller.LastSide = 0.f;
+	Traveller.bArrived = true;
 	MarkEnteredFromFront(Traveller);
 	PushContactModifierInput();
 }
